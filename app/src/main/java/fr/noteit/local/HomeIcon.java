@@ -8,7 +8,7 @@ import android.view.View;
 
 /** Small line icons drawn in a 24-unit viewport. */
 final class HomeIcon extends View {
-    enum Shape { MENU, SEARCH, GRID, LIST, PLUS, PAGE, FOLDER, TRASH, PIN, MORE, BACK, EMPTY }
+    enum Shape { MENU, SEARCH, GRID, LIST, PLUS, PAGE, FOLDER, TRASH, PIN, MORE, BACK, EMPTY, SELECT, RESTORE }
 
     private final Shape shape;
     private final int tint;
@@ -35,6 +35,16 @@ final class HomeIcon extends View {
         p.setStrokeCap(Paint.Cap.ROUND);
         p.setStrokeJoin(Paint.Join.ROUND);
         switch (shape) {
+            case SELECT:
+                c.drawRoundRect(3,3,21,21,3,3,p);
+                c.drawLine(7.5f,12,10.5f,15,p);
+                c.drawLine(10.5f,15,16.5f,8.5f,p);
+                break;
+            case RESTORE:
+                c.drawLine(4,5,4,10,p);
+                c.drawLine(4,10,9,10,p);
+                c.drawArc(4,5,20,20,210,270,false,p);
+                break;
             case MENU:
                 for (int y = 6; y <= 18; y += 6) c.drawLine(4,y,20,y,p);
                 break;

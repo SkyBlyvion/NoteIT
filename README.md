@@ -7,7 +7,8 @@ NoteIT est une application Android de prise de notes personnelles inspirée de S
 - Écrivez un titre, ajoutez des paragraphes en gras ou en italique et cochez des éléments de liste.
 - Classez vos notes dans des dossiers, épinglez-les ou retrouvez-les par leur titre et leur contenu.
 - Consultez le nombre de notes et de mots sur l’accueil. L’éditeur affiche aussi le nombre de mots de la note ouverte.
-- Récupérez une note supprimée depuis la corbeille.
+- Maintenez une note appuyée, puis touchez les autres pour les sélectionner. **Tout sélectionner** inclut toutes les notes du dossier ou de la recherche en cours.
+- Vous pouvez épingler, déplacer ou mettre à la corbeille toute la sélection. Dans la corbeille, vous pouvez restaurer plusieurs notes ou confirmer leur suppression définitive. Les notes y restent jusqu’à votre intervention.
 
 ## Liens et confidentialité
 

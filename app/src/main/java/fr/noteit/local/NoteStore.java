@@ -14,6 +14,9 @@ import java.io.File;
 import java.nio.charset.Charset;
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
@@ -192,6 +195,10 @@ public final class NoteStore extends SQLiteOpenHelper {
     }
 
     public long addFolder(String name) {
+        return createFolderAndMove(name, Collections.emptyList());
+    }
+
+    public long createFolderAndMove(String name, Collection<Long> ids) {
         String displayName = name == null ? "" : name.trim();
         if (displayName.isEmpty()) {
             throw new IllegalArgumentException("Le nom du dossier est vide.");
@@ -211,6 +218,11 @@ public final class NoteStore extends SQLiteOpenHelper {
                     values.put("name_key", key);
                     id = db.insertOrThrow("folders", null, values);
                 }
+            }
+            if (!ids.isEmpty()) {
+                ContentValues values = new ContentValues();
+                setFolderValue(values, id);
+                applyToNotes(db, ids, false, values);
             }
             db.setTransactionSuccessful();
             return id;
@@ -239,25 +251,71 @@ public final class NoteStore extends SQLiteOpenHelper {
     }
 
     public void move(long id, long folderId) {
+        move(Collections.singletonList(id), folderId);
+    }
+
+    public void move(Collection<Long> ids, long folderId) {
         ContentValues values = new ContentValues();
         setFolderValue(values, folderId);
-        getWritableDatabase().update("notes", values, "id = ?", idArgs(id));
+        changeNotes(ids, false, values);
     }
 
     public void pin(long id, boolean pinned) {
+        pin(Collections.singletonList(id), pinned);
+    }
+
+    public void pin(Collection<Long> ids, boolean pinned) {
         ContentValues values = new ContentValues();
         values.put("pinned", pinned);
-        getWritableDatabase().update("notes", values, "id = ?", idArgs(id));
+        changeNotes(ids, false, values);
     }
 
     public void trash(long id, boolean trashed) {
+        trash(Collections.singletonList(id), trashed);
+    }
+
+    public void trash(Collection<Long> ids, boolean trashed) {
         ContentValues values = new ContentValues();
         values.put("trashed", trashed);
-        getWritableDatabase().update("notes", values, "id = ?", idArgs(id));
+        changeNotes(ids, !trashed, values);
     }
 
     public void delete(long id) {
-        getWritableDatabase().delete("notes", "id = ? AND trashed = 1", idArgs(id));
+        delete(Collections.singletonList(id));
+    }
+
+    public void delete(Collection<Long> ids) {
+        changeNotes(ids, true, null);
+    }
+
+    private void changeNotes(Collection<Long> ids, boolean fromTrash, ContentValues values) {
+        if (ids.isEmpty()) return;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            applyToNotes(db, ids, fromTrash, values);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    private static void applyToNotes(SQLiteDatabase db, Collection<Long> ids, boolean fromTrash, ContentValues values) {
+        // Leave room for the SET parameters under SQLite's older 999-variable limit.
+        final int batchSize = 500;
+        Iterator<Long> pending = ids.iterator();
+        String scope = fromTrash ? "trashed = 1" : "trashed = 0";
+        while (pending.hasNext()) {
+            List<String> batch = new ArrayList<>(Math.min(ids.size(), batchSize));
+            while (pending.hasNext() && batch.size() < batchSize) {
+                batch.add(Long.toString(pending.next()));
+            }
+            String placeholders = String.join(",", Collections.nCopies(batch.size(), "?"));
+            String where = scope + " AND id IN (" + placeholders + ")";
+            String[] args = batch.toArray(new String[0]);
+            if (values == null) db.delete("notes", where, args);
+            else db.update("notes", values, where, args);
+        }
     }
 
     private static void setFolderValue(ContentValues values, long folderId) {

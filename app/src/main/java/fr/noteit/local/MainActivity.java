@@ -27,9 +27,13 @@ import android.widget.*;
 import java.text.DateFormat;
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
@@ -42,17 +46,18 @@ public class MainActivity extends Activity {
     private static final Pattern ACCENTS = Pattern.compile("\\p{M}+");
     private final ArrayList<Preview> notes = new ArrayList<>();
     private final ArrayList<Preview> shown = new ArrayList<>();
+    private final HashSet<Long> selected = new HashSet<>();
     private List<NoteStore.Folder> folders = new ArrayList<>();
     private NoteStore store;
     private long collection = ALL;
     private String query = "";
-    private boolean searching, grid;
-    private LinearLayout toolbar, header, empty;
+    private boolean searching, grid, selecting;
+    private LinearLayout toolbar, header, empty, actions;
     private FrameLayout content;
-    private TextView heading, counts;
+    private TextView heading, counts, retentionHint, selectionCount, selectAll;
     private EditText searchField;
     private ListView list;
-    private HomeIcon add;
+    private HomeIcon add, selectButton;
     private Cards adapter;
     private BackRegistration backRegistration;
 
@@ -82,6 +87,9 @@ public class MainActivity extends Activity {
             collection = state.getLong("collection", ALL);
             query = state.getString("query", "");
             searching = state.getBoolean("searching");
+            selecting = state.getBoolean("selecting");
+            long[] ids = state.getLongArray("selected");
+            if (ids != null) for (long id : ids) selected.add(id);
         }
         LinearLayout page = column();
         page.setBackgroundColor(Ui.bg(this));
@@ -100,6 +108,9 @@ public class MainActivity extends Activity {
         counts = label("", 14, Ui.muted(this), false);
         header.addView(heading);
         header.addView(counts);
+        retentionHint = label("Les notes restent ici jusqu’à leur suppression manuelle.", 13, Ui.muted(this), false);
+        pad(retentionHint, 0, 4, 0, 0);
+        header.addView(retentionHint);
         page.addView(header);
         content = new FrameLayout(this);
         page.addView(content, new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1));
@@ -122,6 +133,11 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams fab = new FrameLayout.LayoutParams(d(58), d(58), Gravity.BOTTOM | Gravity.END);
         fab.setMargins(0, 0, d(23), d(22));
         content.addView(add, fab);
+        actions = row();
+        actions.setElevation(d(2));
+        actions.setBackgroundColor(Ui.surface(this));
+        pad(actions, 6, 3, 6, 3);
+        page.addView(actions, lp(MATCH_PARENT, WRAP_CONTENT));
         setToolbar(false);
     }
 
@@ -135,12 +151,36 @@ public class MainActivity extends Activity {
         state.putLong("collection", collection);
         state.putString("query", query);
         state.putBoolean("searching", searching);
+        state.putBoolean("selecting", selecting);
+        long[] ids = new long[selected.size()];
+        int i = 0;
+        for (long id : selected) ids[i++] = id;
+        state.putLongArray("selected", ids);
         super.onSaveInstanceState(state);
     }
 
     private void setToolbar(boolean focus) {
         updateBackRegistration();
         toolbar.removeAllViews();
+        selectButton = null;
+        actions.setVisibility(selecting ? View.VISIBLE : View.GONE);
+        if (selecting) {
+            searchField = null;
+            toolbar.addView(icon(Shape.BACK, "Quitter la sélection", Ui.ink(this), v -> endSelection()), iconParams());
+            selectionCount = label("", 16, Ui.ink(this), true);
+            selectionCount.setMaxLines(2);
+            selectionCount.setEllipsize(TextUtils.TruncateAt.END);
+            toolbar.addView(selectionCount, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+            selectAll = label("", 14, Ui.accent(this), true);
+            selectAll.setGravity(Gravity.CENTER);
+            selectAll.setFocusable(true);
+            pad(selectAll, 8, 0, 8, 0);
+            selectAll.setBackground(ripple(Color.TRANSPARENT, 20));
+            selectAll.setOnClickListener(v -> toggleAll());
+            toolbar.addView(selectAll, lp(WRAP_CONTENT, d(48)));
+            updateSelectionControls();
+            return;
+        }
         if (searching) {
             toolbar.addView(icon(Shape.BACK, "Fermer la recherche", Ui.ink(this), v -> stopSearching()), iconParams());
             searchField = new EditText(this);
@@ -186,6 +226,9 @@ public class MainActivity extends Activity {
                         filter();
                     }), iconParams());
         }
+        selectButton = icon(Shape.SELECT, "Sélectionner des notes", Ui.ink(this), v -> startSelection());
+        selectButton.setVisibility(shown.isEmpty() ? View.GONE : View.VISIBLE);
+        toolbar.addView(selectButton, iconParams());
     }
 
     private void stopSearching() {
@@ -194,6 +237,99 @@ public class MainActivity extends Activity {
         query = "";
         setToolbar(false);
         filter();
+    }
+
+    private void startSelection() {
+        if (shown.isEmpty()) return;
+        if (searchField != null) keyboard().hideSoftInputFromWindow(searchField.getWindowToken(), 0);
+        selecting = true;
+        add.setVisibility(View.GONE);
+        setToolbar(false);
+        adapter.notifyDataSetChanged();
+    }
+
+    private void endSelection() {
+        selecting = false;
+        selected.clear();
+        setToolbar(false);
+        filter();
+    }
+
+    private void toggleNote(long id) {
+        if (!selected.add(id)) selected.remove(id);
+        if (!selecting) {
+            startSelection();
+            return;
+        }
+        updateSelectionControls();
+        adapter.notifyDataSetChanged();
+    }
+
+    private void toggleAll() {
+        if (selected.size() == shown.size()) selected.clear();
+        else for (Preview p : shown) selected.add(p.note.id);
+        updateSelectionControls();
+        adapter.notifyDataSetChanged();
+    }
+
+    private void updateSelectionControls() {
+        int count = selected.size();
+        selectionCount.setText(count + (count > 1 ? " notes sélectionnées" : " note sélectionnée"));
+        selectAll.setText(count > 0 && count == shown.size() ? "Tout désélectionner" : "Tout sélectionner");
+        actions.removeAllViews();
+        if (collection == TRASH) {
+            actionButton(Shape.RESTORE, "Restaurer", "Restaurer", () ->
+                    applyAction(() -> store.trash(selected, false)));
+            actionButton(Shape.TRASH, "Supprimer", "Supprimer définitivement", () ->
+                    confirmDelete(new ArrayList<>(selected)));
+        } else {
+            boolean allPinned = count > 0;
+            for (Preview p : shown) {
+                if (selected.contains(p.note.id) && !p.note.pinned) {
+                    allPinned = false;
+                    break;
+                }
+            }
+            boolean pin = !allPinned;
+            String pinLabel = pin ? "Épingler" : "Désépingler";
+            actionButton(Shape.PIN, pinLabel, pinLabel, () -> applyAction(() -> store.pin(selected, pin)));
+            actionButton(Shape.FOLDER, "Déplacer", "Déplacer vers un dossier", () ->
+                    chooseFolder(new HashSet<>(selected)));
+            actionButton(Shape.TRASH, "Corbeille", "Mettre à la corbeille", () ->
+                    applyAction(() -> store.trash(selected, true)));
+        }
+    }
+
+    private void actionButton(Shape shape, String text, String description, Runnable click) {
+        LinearLayout button = column();
+        button.setGravity(Gravity.CENTER);
+        button.setMinimumHeight(d(56));
+        button.setBackground(ripple(Ui.surface(this), 12));
+        button.setContentDescription(description);
+        button.setFocusable(true);
+        button.setOnClickListener(v -> click.run());
+        button.setEnabled(!selected.isEmpty());
+        button.setAlpha(button.isEnabled() ? 1f : .45f);
+        button.addView(new HomeIcon(this, shape, Ui.ink(this), 21), lp(d(25),d(27)));
+        TextView caption = label(text, 13, Ui.ink(this), true);
+        caption.setGravity(Gravity.CENTER);
+        button.addView(caption);
+        actions.addView(button, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+    }
+
+    private void applyAction(Runnable operation) {
+        try {
+            operation.run();
+        } catch (android.database.SQLException e) {
+            Toast.makeText(this, "Impossible de modifier les notes sur le téléphone.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (selecting) {
+            selecting = false;
+            selected.clear();
+            setToolbar(false);
+        }
+        reload();
     }
 
     private void reload() {
@@ -219,11 +355,22 @@ public class MainActivity extends Activity {
         for (NoteStore.Folder f : folders) if (f.id == collection) name = f.name;
         heading.setText(name);
         counts.setText(plural(shown.size(), "note") + "   ·   " + plural(words, "mot"));
+        retentionHint.setVisibility(collection == TRASH ? View.VISIBLE : View.GONE);
+        if (selecting) {
+            HashSet<Long> visible = new HashSet<>();
+            for (Preview p : shown) visible.add(p.note.id);
+            selected.retainAll(visible);
+            if (shown.isEmpty()) {
+                selecting = false;
+                setToolbar(false);
+            } else updateSelectionControls();
+        }
+        if (selectButton != null) selectButton.setVisibility(shown.isEmpty() ? View.GONE : View.VISIBLE);
         adapter.notifyDataSetChanged();
         boolean none = shown.isEmpty();
         list.setVisibility(none ? View.GONE : View.VISIBLE);
         empty.setVisibility(none ? View.VISIBLE : View.GONE);
-        add.setVisibility(none || collection == TRASH ? View.GONE : View.VISIBLE);
+        add.setVisibility(none || selecting || collection == TRASH ? View.GONE : View.VISIBLE);
         if (none) setEmpty(!term.isEmpty());
     }
 
@@ -280,7 +427,8 @@ public class MainActivity extends Activity {
     private View card(Preview item, boolean tile) {
         NoteStore.Note n = item.note;
         LinearLayout card = column();
-        Drawable background = ripple(Ui.surface(this), 19);
+        boolean checked = selecting && selected.contains(n.id);
+        Drawable background = ripple(checked ? mix(Ui.surface(this), Ui.accent(this), .16f) : Ui.surface(this), 19);
         card.setBackground(background);
         pad(card, 15, 12, 6, 2);
         TextView title = label(n.title.trim().isEmpty() ? "Sans titre" : n.title, 17, Ui.ink(this), true);
@@ -301,13 +449,23 @@ public class MainActivity extends Activity {
         date.setSingleLine();
         date.setEllipsize(TextUtils.TruncateAt.END);
         foot.addView(date, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
-        HomeIcon options = icon(Shape.MORE, "Options de la note " + title.getText(), Ui.muted(this),
-                v -> noteOptions(n, v));
-        foot.addView(options, iconParams());
         card.addView(foot);
         card.setFocusable(true);
-        card.setOnClickListener(v -> { if (collection == TRASH) noteOptions(n, options); else edit(n.id); });
-        card.setOnLongClickListener(v -> { noteOptions(n, options); return true; });
+        if (selecting) {
+            CheckBox box = new CheckBox(this);
+            box.setChecked(checked);
+            box.setContentDescription((checked ? "Désélectionner " : "Sélectionner ") + title.getText());
+            box.setOnClickListener(v -> toggleNote(n.id));
+            foot.addView(box, iconParams());
+            card.setSelected(checked);
+            card.setOnClickListener(v -> toggleNote(n.id));
+        } else {
+            HomeIcon options = icon(Shape.MORE, "Options de la note " + title.getText(), Ui.muted(this),
+                    v -> noteOptions(n, v));
+            foot.addView(options, iconParams());
+            card.setOnClickListener(v -> { if (collection == TRASH) noteOptions(n, options); else edit(n.id); });
+        }
+        card.setOnLongClickListener(v -> { toggleNote(n.id); return true; });
         return card;
     }
 
@@ -324,15 +482,11 @@ public class MainActivity extends Activity {
         menu.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1: store.pin(n.id, !n.pinned); break;
-                case 2: chooseFolder(n); return true;
+                case 2: chooseFolder(Collections.singleton(n.id)); return true;
                 case 3: store.trash(n.id, true); break;
                 case 4: store.trash(n.id, false); break;
                 case 5:
-                    new AlertDialog.Builder(this).setTitle("Supprimer définitivement ?")
-                            .setMessage("La note sera effacée du téléphone.")
-                            .setNegativeButton("Annuler", null).setPositiveButton("Supprimer", (dlg, which) -> {
-                                store.delete(n.id); reload();
-                            }).show();
+                    confirmDelete(Collections.singleton(n.id));
                     return true;
                 default: return false;
             }
@@ -342,21 +496,39 @@ public class MainActivity extends Activity {
         menu.show();
     }
 
-    private void chooseFolder(NoteStore.Note note) {
+    private void confirmDelete(Collection<Long> ids) {
+        if (ids.isEmpty()) return;
+        String title = ids.size() == 1 ? "Supprimer définitivement ?" : "Supprimer " + ids.size() + " notes définitivement ?";
+        String message = ids.size() == 1 ? "La note sera effacée du téléphone." : "Ces notes seront effacées du téléphone.";
+        new AlertDialog.Builder(this).setTitle(title).setMessage(message)
+                .setNegativeButton("Annuler", null)
+                .setPositiveButton("Supprimer", (dlg, which) -> applyAction(() -> store.delete(ids))).show();
+    }
+
+    private void chooseFolder(Set<Long> ids) {
+        long commonFolder = -1;
+        for (Preview p : shown) {
+            if (!ids.contains(p.note.id)) continue;
+            if (commonFolder != -1 && commonFolder != p.note.folderId) {
+                commonFolder = -1;
+                break;
+            }
+            commonFolder = p.note.folderId;
+        }
         String[] names = new String[folders.size() + 2];
         names[0] = "Sans dossier";
-        int selected = note.folderId == 0 ? 0 : -1;
+        int checkedIndex = commonFolder == 0 ? 0 : -1;
         for (int i = 0; i < folders.size(); i++) {
             NoteStore.Folder folder = folders.get(i);
             names[i+1] = folder.name;
-            if (folder.id == note.folderId) selected = i+1;
+            if (folder.id == commonFolder) checkedIndex = i+1;
         }
         names[names.length-1] = "Créer un dossier…";
         new AlertDialog.Builder(this).setTitle("Déplacer vers un dossier")
-                .setSingleChoiceItems(names, selected, (dlg, index) -> {
+                .setSingleChoiceItems(names, checkedIndex, (dlg, index) -> {
                     dlg.dismiss();
-                    if (index == names.length-1) editFolderName(null, note.id);
-                    else { store.move(note.id, index == 0 ? 0 : folders.get(index-1).id); reload(); }
+                    if (index == names.length-1) editFolderName(null, ids);
+                    else applyAction(() -> store.move(ids, index == 0 ? 0 : folders.get(index-1).id));
                 }).setNegativeButton("Annuler", null).show();
     }
 
@@ -380,7 +552,7 @@ public class MainActivity extends Activity {
             option.addView(icon(Shape.MORE, "Options du dossier " + f.name, Ui.muted(this),
                     v -> folderOptions(drawer, f, v)), iconParams());
         }
-        nav(items, "Créer un dossier", Shape.PLUS, false, () -> { drawer.dismiss(); editFolderName(null, -1); });
+        nav(items, "Créer un dossier", Shape.PLUS, false, () -> { drawer.dismiss(); editFolderName(null, Collections.emptySet()); });
         View divider = new View(this);
         divider.setBackgroundColor(Ui.line(this));
         LinearLayout.LayoutParams dividerSize = lp(MATCH_PARENT,d(1));
@@ -417,7 +589,7 @@ public class MainActivity extends Activity {
         menu.getMenu().add(0, 2, 1, "Supprimer le dossier");
         menu.setOnMenuItemClickListener(item -> {
             drawer.dismiss();
-            if (item.getItemId() == 1) editFolderName(folder, -1);
+            if (item.getItemId() == 1) editFolderName(folder, Collections.emptySet());
             else {
                 new AlertDialog.Builder(this).setTitle("Supprimer le dossier ?")
                         .setMessage("Les notes de « " + folder.name + " » seront conservées sans dossier.")
@@ -442,7 +614,7 @@ public class MainActivity extends Activity {
         list.setSelection(0);
     }
 
-    private void editFolderName(NoteStore.Folder existing, long noteId) {
+    private void editFolderName(NoteStore.Folder existing, Collection<Long> moveIds) {
         EditText name = new EditText(this);
         name.setSingleLine();
         name.setHint("Nom du dossier");
@@ -465,10 +637,14 @@ public class MainActivity extends Activity {
                 name.setError("Ce dossier existe déjà"); return;
             }
             if (existing == null) {
+                if (!moveIds.isEmpty()) {
+                    dlg.dismiss();
+                    applyAction(() -> store.createFolderAndMove(value, moveIds));
+                    return;
+                }
                 long id = store.addFolder(value);
                 if (id <= 0) { name.setError("Impossible de créer ce dossier"); return; }
-                if (noteId >= 0) store.move(noteId,id);
-                else collection = id;
+                collection = id;
             } else if (!store.renameFolder(existing.id, value)) {
                 name.setError("Ce nom de dossier est indisponible"); return;
             }
@@ -480,7 +656,8 @@ public class MainActivity extends Activity {
     }
 
     private boolean handleBack() {
-        if (searching) stopSearching();
+        if (selecting) endSelection();
+        else if (searching) stopSearching();
         else if (collection != ALL) {
             collection = ALL; reload(); list.setSelection(0);
         } else return false;
@@ -493,7 +670,7 @@ public class MainActivity extends Activity {
 
     private void updateBackRegistration() {
         if (android.os.Build.VERSION.SDK_INT < 33) return;
-        if (searching || collection != ALL) {
+        if (selecting || searching || collection != ALL) {
             if (backRegistration == null) backRegistration = new BackRegistration(this);
         } else if (backRegistration != null) {
             backRegistration.close();
